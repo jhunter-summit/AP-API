@@ -335,10 +335,6 @@ function validateQuadientInvoice(payload) {
     payload.lines.forEach((line, index) => {
       const lineType = normalizeInvoiceLineType(line);
       const validLineTypes = ['PO_MATCHED', 'ADDITIONAL_CHARGE'];
-      const lineDescription =
-        String(line.description || '').trim()
-        || String(payload.memo || '').trim()
-        || `${line.lineType || 'Invoice line'} for invoice ${payload.invoiceNumber}`;
 
       if (!validLineTypes.includes(lineType)) {
         errors.push(`lines[${index}].lineType must be one of: ${validLineTypes.join(', ')}`);
@@ -371,27 +367,23 @@ function validateQuadientInvoice(payload) {
           }
         }
 
-        if (lineType === 'ADDITIONAL_CHARGE') {
-          const resolvedDescription =
-            String(line.description || '').trim()
-            || String(payload.memo || '').trim()
-            || `${lineType} for invoice ${payload.invoiceNumber}`;
-
-          if (!resolvedDescription) {
-            errors.push(`lines[${index}].description or invoice memo is required for ADDITIONAL_CHARGE lines`);
-          }
+        if (lineType === 'ADDITIONAL_CHARGE' && !String(line.description ?? '').trim()) {
+          errors.push(
+            `lines[${index}].description is mandatory for ADDITIONAL_CHARGE ` +
+            `(invoice line ${line.lineNumber ?? index + 1}); ` +
+            `invoice memo/fallback descriptions are not accepted.`
+          );
         }
       }
 
-      if (invoiceType === 'TWO_WAY') {
-        const resolvedDescription =
-          String(line.description || '').trim()
-          || String(payload.memo || '').trim()
-          || `${lineType || 'Invoice line'} for invoice ${payload.invoiceNumber}`;
-
-        if (!resolvedDescription) {
-          errors.push(`lines[${index}].description or invoice memo is required for TWO_WAY invoices`);
-        }
+      if (lineType === 'ADDITIONAL_CHARGE' &&
+          invoiceType !== 'PO_MATCHED' &&
+          !String(line.description ?? '').trim()) {
+        errors.push(
+          `lines[${index}].description is mandatory for ADDITIONAL_CHARGE ` +
+          `(invoice line ${line.lineNumber ?? index + 1}); ` +
+          `invoice memo/fallback descriptions are not accepted.`
+        );
       }
     });
   }
@@ -3324,7 +3316,8 @@ async function emailAccountingInvoiceImportFailure({
   resultMessage,
   migrationLogRows,
   error,
-  invoiceType = 'TWO_WAY'
+  invoiceType = 'TWO_WAY',
+  intakeRejected = false
 }) {
   const to = process.env.AP_IMPORT_FAILURE_EMAIL_TO;
   const cc = process.env.AP_IMPORT_FAILURE_EMAIL_CC || undefined;
@@ -3352,14 +3345,18 @@ async function emailAccountingInvoiceImportFailure({
       : 'No rows were found in dbo.tdmMigrationLogWrk for this session.';
 
   const isThreeWay = normalizeInvoiceType(invoiceType) === 'PO_MATCHED';
-  const subject = isThreeWay
-    ? `Sage 3-WAY FAILED - ${companyId || '?'} - ${invoiceNumber || stagingId}`
-    : `Sage AP import failed for Quadient invoice ${invoiceNumber || stagingId}`;
+  const subject = intakeRejected
+    ? `Quadient INVOICE REJECTED - ${companyId || '?'} - ${invoiceNumber || '?'}`
+    : isThreeWay
+      ? `Sage 3-WAY FAILED - ${companyId || '?'} - ${invoiceNumber || stagingId}`
+      : `Sage AP import failed for Quadient invoice ${invoiceNumber || stagingId}`;
 
   const body = [
-    isThreeWay
-      ? 'A Quadient PO_MATCHED invoice failed native Sage three-way processing.'
-      : 'A Quadient invoice was received and stored successfully, but the Sage Pending AP Voucher import failed.',
+    intakeRejected
+      ? 'Quadient invoice intake REJECTED the submitted JSON before staging. No Sage invoice was created.'
+      : isThreeWay
+        ? 'A Quadient PO_MATCHED invoice failed native Sage three-way processing.'
+        : 'A Quadient invoice was received and stored successfully, but the Sage Pending AP Voucher import failed.',
     '',
     `Invoice Type: ${isThreeWay ? 'PO_MATCHED' : 'TWO_WAY'}`,
     `Staging ID: ${stagingId ?? ''}`,
@@ -3738,6 +3735,26 @@ app.post('/quadient/invoice', async (req, res) => {
       payload
     });
 
+    // Notify accounting only for the newly approved mandatory-description rule.
+    // Generic bad requests still receive HTTP 400 without generating email noise.
+    const descriptionFailures = validationErrors.filter(e =>
+      e.includes('description is mandatory for ADDITIONAL_CHARGE')
+    );
+    if (descriptionFailures.length > 0) {
+      await emailAccountingInvoiceImportFailure({
+        stagingId: null,
+        invoiceNumber: payload?.invoiceNumber || null,
+        companyId: payload?.companyId || null,
+        vendorId: payload?.vendorId || null,
+        invoiceType: normalizeInvoiceType(payload?.invoiceType || 'PO_MATCHED'),
+        intakeRejected: true,
+        resultCode: 400,
+        attemptCount: 1,
+        resultMessage: descriptionFailures.join(' | '),
+        migrationLogRows: []
+      });
+    }
+
     return res.status(400).json({
       error: 'VALIDATION_FAILED',
       message: 'Invoice payload failed validation',
@@ -4055,10 +4072,13 @@ app.post('/quadient/invoice', async (req, res) => {
       for (const line of payload.lines) {
         const lineRequest = new sql.Request(transaction);
         const lineType = normalizeInvoiceLineType(line);
-        const lineDescription =
-          String(line.description || '').trim()
-          || String(payload.memo || '').trim()
-          || `${line.lineType || 'Invoice line'} for invoice ${payload.invoiceNumber}`;
+        // Never fabricate or inherit a description for an additional charge.
+        // Intake validation rejects missing descriptions before we reach this point.
+        const lineDescription = lineType === 'ADDITIONAL_CHARGE'
+          ? String(line.description ?? '').trim()
+          : (String(line.description || '').trim()
+              || String(payload.memo || '').trim()
+              || `${line.lineType || 'Invoice line'} for invoice ${payload.invoiceNumber}`);
 
         await lineRequest
           .input('stagingId', sql.Int, stagingId)
