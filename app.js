@@ -207,9 +207,18 @@ async function processNativeThreeWayInvoice({ invoice }) {
     request.input('StagingID', sql.Int, stagingId);
     request.input('UserID', sql.VarChar(30), sageUserId);
 
-    const result = await request.execute(
-      'dbo.spQuadient_CreateNative3WayROI'
-    );
+    const nativeThreeWayProcedure =
+      process.env.QUADIENT_NATIVE_3WAY_PROC ||
+      'dbo.spQuadient_CreateNative3WayROI';
+
+    if (![
+      'dbo.spQuadient_CreateNative3WayROI',
+      'dbo.spQuadient_CreateNative3WayROI_v2'
+    ].includes(nativeThreeWayProcedure)) {
+      throw new Error('Unapproved native three-way procedure selection');
+    }
+
+    const result = await request.execute(nativeThreeWayProcedure);
 
     /*
       The stored procedure currently returns a number of diagnostic
