@@ -213,7 +213,7 @@ async function processNativeThreeWayInvoice({ invoice }) {
 
     if (![
       'dbo.spQuadient_CreateNative3WayROI',
-      'dbo.spQuadient_CreateNative3WayROI_v2'
+      'dbo.spQuadient_CreateNative3WayROI_v4'
     ].includes(nativeThreeWayProcedure)) {
       throw new Error('Unapproved native three-way procedure selection');
     }
