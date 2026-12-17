@@ -213,11 +213,19 @@ async function processNativeThreeWayInvoice({ invoice }) {
 
     if (![
       'dbo.spQuadient_CreateNative3WayROI',
+      'dbo.spQuadient_CreateNative3WayROI_v4',
       'dbo.spQuadient_CreateNative3WayROI_v6'
     ].includes(nativeThreeWayProcedure)) {
       throw new Error('Unapproved native three-way procedure selection');
     }
 
+    writeLog('quadient-invoice.log', 'NATIVE_THREE_WAY_PROCEDURE_SELECTED', {
+      stagingId,
+      invoiceNumber,
+      companyId,
+      procedure: nativeThreeWayProcedure
+    });
+    
     const result = await request.execute(nativeThreeWayProcedure);
 
     /*
@@ -227,7 +235,7 @@ async function processNativeThreeWayInvoice({ invoice }) {
     */
     let finalResult = null;
 
-    for (const recordset of result.recordsets || []) {
+    for (const recordset of [...(result.recordsets || [])].reverse()) {
       if (
         recordset &&
         recordset.length > 0 &&
